@@ -12,6 +12,15 @@ if TYPE_CHECKING:
     from systemrdl.node import AddrmapNode, RegfileNode, RegNode, FieldNode, Node, MemNode
 
 
+def _packed_dims(array_dimensions: List[int]) -> str:
+    """Convert C-style array dimensions to packed range notation.
+
+    e.g. [16] -> "[15:0]"  [4, 8] -> "[3:0][7:0]"
+    Packed dimensions appear before the instance name in SV packed structs.
+    """
+    return "".join(f"[{n - 1}:0]" for n in array_dimensions)
+
+
 class _StructBase:
     def __init__(self) -> None:
         self.children = [] # type: List[Union[str, _StructBase]]
@@ -28,11 +37,14 @@ class _AnonymousStruct(_StructBase):
         self.array_dimensions = array_dimensions
 
     def __str__(self) -> str:
+        # Anonymous inline structs use C-style array notation (e.g. CH[16]).
+        # Both Yosys and Verilator accept this for unpacked anonymous structs.
+        # Packed array notation before the name (e.g. [15:0] CH) is only
+        # supported by Yosys in deferred-parse mode for typedef instantiations.
         if self.array_dimensions:
             suffix = "[" + "][".join((str(n) for n in self.array_dimensions)) + "]"
         else:
             suffix = ""
-
         return (
             "struct {\n"
             + super().__str__()
@@ -41,7 +53,7 @@ class _AnonymousStruct(_StructBase):
 
 
 class _TypedefStruct(_StructBase):
-    def __init__(self, type_name: str, inst_name: Optional[str] = None, array_dimensions: Optional[List[int]] = None, packed: bool = False):
+    def __init__(self, type_name: str, inst_name: Optional[str] = None, array_dimensions: Optional[List[int]] = None, packed: bool = True):
         super().__init__()
         self.type_name = type_name
         self.inst_name = inst_name
@@ -64,12 +76,8 @@ class _TypedefStruct(_StructBase):
 
     @property
     def instantiation(self) -> str:
-        if self.array_dimensions:
-            suffix = "[" + "][".join((str(n) for n in self.array_dimensions)) + "]"
-        else:
-            suffix = ""
-
-        return f"{self.type_name} {self.inst_name}{suffix};"
+        prefix = _packed_dims(self.array_dimensions) + " " if self.array_dimensions else ""
+        return f"{self.type_name} {prefix}{self.inst_name};"
 
 #-------------------------------------------------------------------------------
 
@@ -125,7 +133,10 @@ class StructGenerator:
 
     def start(self, type_name: str) -> None:
         assert not self._struct_stack
-        s = _TypedefStruct(type_name)
+        # Field-logic typedefs (field_combo_t, field_storage_t, etc.) are
+        # internal and contain anonymous struct members that may be unpacked.
+        # Keep these unpacked so both Yosys and Verilator accept them.
+        s = _TypedefStruct(type_name, packed=False)
         self._struct_stack.append(s)
 
     def finish(self) -> Optional[str]:
@@ -198,7 +209,7 @@ class FlatStructGenerator(StructGenerator):
         super().__init__()
         self.typedefs = OrderedDict() # type: OrderedDict[str, _TypedefStruct]
 
-    def push_struct(self, type_name: str, inst_name: str, array_dimensions: Optional[List[int]] = None, packed = False) -> None: # type: ignore # pylint: disable=arguments-renamed
+    def push_struct(self, type_name: str, inst_name: str, array_dimensions: Optional[List[int]] = None, packed: bool = True) -> None: # type: ignore # pylint: disable=arguments-renamed
         s = _TypedefStruct(type_name, inst_name, array_dimensions, packed)
         self._struct_stack.append(s)
 
